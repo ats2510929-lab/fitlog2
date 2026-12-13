@@ -1,0 +1,18 @@
+{
+  "name": "FitLog — 筋トレ・体重・食事記録",
+  "short_name": "FitLog",
+  "description": "筋トレ記録、体脂肪率計算（BMI式・米海軍式）、タンパク質・食事管理、成長ペース診断ができるスマホアプリ",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#4f46e5",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

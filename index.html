@@ -78,7 +78,14 @@
         <button type="button" data-timer-sec="180" class="timer-preset flex-1 py-1.5 rounded-lg bg-indigo-900 hover:bg-indigo-800 text-xs font-medium">180秒</button>
         <button id="timer-reset-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium">リセット</button>
       </div>
-      <p class="text-[10px] text-indigo-300/90">※ iPhoneは側面の消音（マナー）スイッチがONだと音が出ないため、マナーモードを解除してご使用ください。</p>
+      <div class="flex items-center justify-between pt-1 border-t border-indigo-800/70">
+        <label class="flex items-center gap-1.5 text-[11px] text-indigo-200 cursor-pointer">
+          <input id="timer-bg-toggle" type="checkbox" checked class="rounded border-indigo-500 text-indigo-500 focus:ring-0" />
+          <span>ホーム画面でも鳴らす（バックグラウンド維持）</span>
+        </label>
+        <button id="timer-notif-btn" type="button" class="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-800 hover:bg-indigo-700 text-indigo-100">通知許可</button>
+      </div>
+      <p class="text-[10px] text-indigo-300/90">※ ホーム画面でも鳴るようタイマー中だけ無音音声で動作を維持します。iPhoneは消音スイッチOFFでご使用ください（アプリを上にスワイプして完全終了すると鳴りません）。</p>
     </div>
 
     <!-- Main Content Area -->
@@ -777,6 +784,7 @@
 
   <!-- Hidden HTML5 Audio element for reliable iOS Safari playback -->
   <audio id="timer-alarm-audio" playsinline preload="auto"></audio>
+  <audio id="timer-keepalive-audio" loop playsinline preload="auto"></audio>
 
   <!-- Toast Notification -->
   <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-full shadow-lg transition"></div>
@@ -1331,12 +1339,144 @@
       return alarmWavDataUrl;
     }
 
+    let silentWavDataUrl = null;
+    let timerBgEnabled = true;
+
+    function buildSilentWavDataUrl() {
+      if (silentWavDataUrl) return silentWavDataUrl;
+      const sampleRate = 8000;
+      const numSamples = sampleRate * 2; // 2 seconds of near-silence
+      const buffer = new ArrayBuffer(44 + numSamples * 2);
+      const view = new DataView(buffer);
+      function writeStr(offset, s) {
+        for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+      }
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + numSamples * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, numSamples * 2, true);
+      for (let i = 0; i < numSamples; i++) {
+        // Zero amplitude PCM silence
+        view.setInt16(44 + i * 2, 0, true);
+      }
+      const bytes = new Uint8Array(buffer);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      silentWavDataUrl = 'data:audio/wav;base64,' + btoa(bin);
+      return silentWavDataUrl;
+    }
+
     function initAlarmAudioElement() {
       const el = document.getElementById('timer-alarm-audio');
       if (el && !el.src) {
         el.src = buildAlarmWavDataUrl();
       }
+      const ka = document.getElementById('timer-keepalive-audio');
+      if (ka && !ka.src) {
+        ka.src = buildSilentWavDataUrl();
+      }
       return el;
+    }
+
+    function startBackgroundKeepAlive() {
+      if (!timerBgEnabled) return;
+      try {
+        initAlarmAudioElement();
+      updateNotifBtnLabel();
+      document.getElementById('timer-bg-toggle').addEventListener('change', e => {
+        timerBgEnabled = e.target.checked;
+        if (!timerBgEnabled) stopBackgroundKeepAlive();
+        else if (timerInterval) startBackgroundKeepAlive();
+      });
+      document.getElementById('timer-notif-btn').addEventListener('click', () => {
+        if (!('Notification' in window)) {
+          showToast('このブラウザは通知に非対応です');
+          return;
+        }
+        Notification.requestPermission().then(() => {
+          updateNotifBtnLabel();
+          if (Notification.permission === 'granted') {
+            showToast('通知を許可しました');
+          }
+        }).catch(() => {});
+      });
+        const ka = document.getElementById('timer-keepalive-audio');
+        if (ka) {
+          ka.muted = false;
+          ka.volume = 0.01;
+          ka.currentTime = 0;
+          const p = ka.play();
+          if (p && p.catch) p.catch(() => {});
+        }
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: 'FitLog インターバルタイマー',
+            artist: 'カウントダウン中…',
+            album: 'FitLog'
+          });
+          navigator.mediaSession.playbackState = 'playing';
+        }
+      } catch (e) {}
+    }
+
+    function stopBackgroundKeepAlive() {
+      try {
+        const ka = document.getElementById('timer-keepalive-audio');
+        if (ka) {
+          ka.pause();
+          ka.currentTime = 0;
+        }
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'none';
+        }
+      } catch (e) {}
+    }
+
+    function sendTimerNotification() {
+      try {
+        if (!('Notification' in window) || Notification.permission !== 'granted') return;
+        const opts = {
+          body: '次のセットを開始しましょう！',
+          tag: 'fitlog-interval-timer',
+          renotify: true
+        };
+        if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+          navigator.serviceWorker.ready.then(reg => {
+            reg.showNotification('FitLog: インターバル終了！', opts).catch(() => {});
+          }).catch(() => {});
+        } else {
+          new Notification('FitLog: インターバル終了！', opts);
+        }
+      } catch (e) {}
+    }
+
+    function updateNotifBtnLabel() {
+      const btn = document.getElementById('timer-notif-btn');
+      if (!btn) return;
+      if (!('Notification' in window)) {
+        btn.textContent = '非対応';
+        btn.disabled = true;
+        return;
+      }
+      if (Notification.permission === 'granted') {
+        btn.textContent = '通知 ON';
+        btn.className = 'text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-700 text-white';
+      } else if (Notification.permission === 'denied') {
+        btn.textContent = '通知ブロック中';
+        btn.className = 'text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-700 text-slate-300';
+      } else {
+        btn.textContent = '通知許可';
+        btn.className = 'text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-800 hover:bg-indigo-700 text-indigo-100';
+      }
     }
 
     function unlockAudioForIOS() {
@@ -1440,8 +1580,14 @@
         clearInterval(timerInterval);
         timerInterval = null;
         timerEndTimestamp = null;
+        stopBackgroundKeepAlive();
         playBeep(false);
+        sendTimerNotification();
         document.getElementById('timer-alarm-banner').classList.remove('hidden');
+      } else if ('mediaSession' in navigator && navigator.mediaSession.metadata) {
+        const m = String(Math.floor(left / 60)).padStart(2, '0');
+        const s = String(left % 60).padStart(2, '0');
+        navigator.mediaSession.metadata.artist = `残り ${m}:${s}`;
       }
       renderTimer();
     }
@@ -1453,6 +1599,7 @@
         clearInterval(timerInterval);
         timerInterval = null;
         timerEndTimestamp = null;
+        stopBackgroundKeepAlive();
         renderTimer();
         return;
       }
@@ -1460,6 +1607,7 @@
         timerRemainingSec = timerDefaultSec;
       }
       timerEndTimestamp = Date.now() + timerRemainingSec * 1000;
+      startBackgroundKeepAlive();
       timerInterval = setInterval(syncTimerTick, 500);
       renderTimer();
     }
@@ -1470,6 +1618,7 @@
         timerInterval = null;
       }
       timerEndTimestamp = null;
+      stopBackgroundKeepAlive();
       document.getElementById('timer-alarm-banner').classList.add('hidden');
       if (typeof sec === 'number') {
         timerDefaultSec = sec;
@@ -2407,6 +2556,7 @@
         if (!document.hidden && timerInterval) syncTimerTick();
       });
       document.getElementById('timer-test-btn').addEventListener('click', () => {
+        unlockAudioForIOS();
         playBeep(true);
         showToast('テスト音を鳴らしました');
       });
